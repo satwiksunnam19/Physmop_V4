@@ -93,16 +93,22 @@ class Trainer(BaseTrainer):
     def compute_momentum_energy_loss_v2(self, pred_jactuation, pred_q_ddot, pred_C):
         """Compute losses for energy and momentum conservation using joint actuation and dynamics."""
         pred_jactuation=pred_jactuation.unsqueeze(1)
-        pred_C=pred_C.unsqueeze(1) 
-        # Compute predicted kinetic energy
-        pred_energy = 0.5 * (torch.sum(pred_jactuation * pred_q_ddot, dim=1) - torch.sum(pred_C * pred_q_ddot, dim=1))
-        
-        # Compute predicted momentum
-        pred_momentum = torch.sum(pred_jactuation - pred_C, dim=1)
+        pred_C=pred_C.unsqueeze(1)
 
-        # Ideally, we expect both pred_energy and pred_momentum to be conserved, meaning minimal deviation
-        energy_loss = torch.mean(torch.abs(pred_energy))  # Ideally, pred_energy should be close to a desired value (e.g., ground truth)
-        momentum_loss = torch.mean(torch.abs(pred_momentum))  # Similarly, pred_momentum should be conserved (close to 0)
+        # Compute predicted energy at each timestep [B, T]
+        # Sum over joints (dim=-1), not time!
+        pred_energy = 0.5 * (torch.sum(pred_jactuation * pred_q_ddot, dim=-1) -
+                            torch.sum(pred_C * pred_q_ddot, dim=-1))
+
+        # Compute predicted momentum at each timestep [B, T]
+        pred_momentum = torch.sum(pred_jactuation - pred_C, dim=-1)
+
+        # Conservation: E(t+1) - E(t) should be zero
+        energy_diff = pred_energy[:, 1:] - pred_energy[:, :-1]
+        momentum_diff = pred_momentum[:, 1:] - pred_momentum[:, :-1]
+
+        energy_loss = torch.mean(energy_diff ** 2)
+        momentum_loss = torch.mean(momentum_diff ** 2)
 
         return momentum_loss, energy_loss  
 

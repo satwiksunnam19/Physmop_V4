@@ -30,7 +30,7 @@ class Fusion(nn.Module):
         super(Fusion, self).__init__()
 
         seq_len = config.pred_length
-        config.motion_mlp.seq_len = config.hist_length
+        config.motion_mlp.seq_len = config.pred_length
         config.motion_mlp.num_layers = 16
 
         self.arr0 = Rearrange('b n d -> b d n')
@@ -51,8 +51,13 @@ class Fusion(nn.Module):
         motion_fusion_feats_physics = self.arr0(motion_fusion_feats_physics)
         motion_fusion_feats_physics = self.arr1(self.motion_mlp_fusion_physics(motion_fusion_feats_physics))
 
-        motion_fusion_feats = torch.cat([motion_fusion_feats_data, motion_fusion_feats_physics, motion_feats], dim=2) + t.unsqueeze(2)
-        motion_fusion_feats = self.motion_fc_out(motion_fusion_feats) 
+        # Expand motion_feats to match prediction length
+        # Take the last historical feature and expand it across prediction timesteps
+        B, pred_len, D = motion_fusion_feats_data.shape
+        motion_feats_expanded = motion_feats[:, -1:, :].expand(-1, pred_len, -1)
+
+        motion_fusion_feats = torch.cat([motion_fusion_feats_data, motion_fusion_feats_physics, motion_feats_expanded], dim=2) + t.unsqueeze(2)
+        motion_fusion_feats = self.motion_fc_out(motion_fusion_feats)
 
         return motion_fusion_feats
 
@@ -234,7 +239,7 @@ class PhysMoP(nn.Module):
     
     def forward_dynamics(self,gt_mesh,gt_q,gt_q_ddot,gt_M_inv,gt_JcT,device,mode='Train'):
         gt_q=gt_q.reshape([-1,config.total_length,63])
-        motion_pred_data, motion_pred_physics_gt, motion_pred_physics_pred, motion_pred_fusion, pred_q_ddot_physics_gt, weight_t, pred_jactuation,pred_C,_,_=self.regressor(gt_q[:,:self.hist_length],gt_q,mode,self.fusion)
+        motion_pred_data, motion_pred_physics_gt, motion_pred_physics_pred, motion_pred_fusion, pred_q_ddot_physics_gt, weight_t, pred_jactuation, pred_C = self.regressor(gt_q[:,:self.hist_length],gt_q,mode,self.fusion)
         _,pred_q_ddot_data,_=smoothness_constraint(motion_pred_data.clone(),constants.dt)
         return (
             motion_pred_data, motion_pred_physics_gt, motion_pred_physics_pred, motion_pred_fusion, pred_q_ddot_data, pred_q_ddot_physics_gt, weight_t, 

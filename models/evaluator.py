@@ -101,13 +101,13 @@ class evaluator(nn.Module):
 
         gt_pose=torch.zeros([test_batchsize,config.total_length,72]).type(torch.float32).to(self.device)
         gt_pose[:,:,constants.G2Hpose_idx]=gt_q[:,:,3:]
-        gt_pose=gt_q_ddot[:,1:]
+        gt_pose=gt_pose.reshape([process_size_test, 72])
 
         gt_vertices, gt_joints, gt_joints_smpl, gt_rotMat_individual = self.forward_kinematics(gt_pose, gt_shape, gt_gender_id, process_size_test, joints_smpl=True, vertices=True)
         gt_vertices_norm, gt_M_inv, gt_JcT = None, None, None
 
         model_output=self.model.forward_dynamics(gt_vertices_norm,gt_q,gt_q_ddot,gt_M_inv,gt_JcT,self.device,mode="test")
-        pred_q_data,pred_q_physics_gt,pred_q_physics_pred,pred_q_fusion,fusion_weight,pred_jacutation,pred_c,pred_jacutation_fusion,pred_c_fusion=model_output
+        pred_q_data, pred_q_physics_gt, pred_q_physics_pred, pred_q_fusion, pred_q_ddot_data, pred_q_ddot_physics_gt, fusion_weight, pred_jactuation, pred_C = model_output
 
         # data-driven
         pred_pose_data = torch.zeros([test_batchsize,config.total_length,constants.n_smplpose]).type(torch.float32).to(self.device)
@@ -187,7 +187,41 @@ class evaluator(nn.Module):
         perjaccel = compute_error_accel_T(gt_J.copy(), pred_J_fusion, config.total_length, 0)
         accel_fusion = (np.array(perjaccel) * constants.m2mm)
 
+        # Compute physics conservation metrics
+        energy_conservation_data, momentum_conservation_data = self.compute_conservation_metrics(
+            pred_jactuation, pred_q_ddot_data, pred_C
+        )
+        energy_conservation_physics, momentum_conservation_physics = self.compute_conservation_metrics(
+            pred_jactuation, pred_q_ddot_physics_gt, pred_C
+        )
+
         gt_vertices = (gt_vertices.reshape([-1, config.total_length, 6890, 3])).detach().cpu().numpy()
         pred_vertices_fusion = (pred_vertices_fusion.reshape([-1, config.total_length, 6890, 3])).detach().cpu().numpy()
-        return (gt_q.detach().cpu().numpy(), pred_q_physics_pred.detach().cpu().numpy(), pred_q_data.detach().cpu().numpy(), pred_q_fusion.detach().cpu().numpy()), (error_test_data, error_test_physics_gt, error_test_fusion, accel_data, accel_physics_gt, accel_fusion, gt_vertices, pred_vertices_fusion, fusion_weight.detach().cpu().numpy(),pred_jacutation,pred_c,pred_jacutation_fusion,pred_c_fusion)
+
+        return (gt_q.detach().cpu().numpy(), pred_q_physics_pred.detach().cpu().numpy(), pred_q_data.detach().cpu().numpy(), pred_q_fusion.detach().cpu().numpy()), (error_test_data, error_test_physics_gt, error_test_fusion, accel_data, accel_physics_gt, accel_fusion, gt_vertices, pred_vertices_fusion, fusion_weight.detach().cpu().numpy(), energy_conservation_data, momentum_conservation_data, energy_conservation_physics, momentum_conservation_physics)
+
+    def compute_conservation_metrics(self, pred_jactuation, pred_q_ddot, pred_C):
+        """
+        Compute energy and momentum conservation errors.
+        Conservation means the quantity should remain constant over time.
+        """
+        pred_jactuation_exp = pred_jactuation.unsqueeze(1)  # [B, D] -> [B, 1, D]
+        pred_C_exp = pred_C.unsqueeze(1)  # [B, D] -> [B, 1, D]
+
+        # Compute energy at each timestep [B, T]
+        pred_energy = 0.5 * (torch.sum(pred_jactuation_exp * pred_q_ddot, dim=-1) -
+                            torch.sum(pred_C_exp * pred_q_ddot, dim=-1))
+
+        # Compute momentum at each timestep [B, T]
+        pred_momentum = torch.sum(pred_jactuation_exp - pred_C_exp, dim=-1)
+
+        # Conservation: E(t+1) - E(t) should be zero
+        energy_diff = pred_energy[:, 1:] - pred_energy[:, :-1]
+        momentum_diff = pred_momentum[:, 1:] - pred_momentum[:, :-1]
+
+        # Mean absolute conservation error
+        energy_conservation_error = torch.mean(torch.abs(energy_diff), dim=1).detach().cpu().numpy()  # [B]
+        momentum_conservation_error = torch.mean(torch.abs(momentum_diff), dim=1).detach().cpu().numpy()  # [B]
+
+        return energy_conservation_error, momentum_conservation_error
     
